@@ -9,7 +9,8 @@ Vector3 SCPA[6][3];
 
 Vector3 standingStartPoints[6];      //the points the legs are at in the beginning of the standing state
 Vector3 standingInBetweenPoints[6];  //the middle points of the bezier curves that the legs will follow to smoothly transition to the end points
-Vector3 standingEndPoint;
+Vector3 standingEndPoint = Vector3(0, distanceFromCenter, distanceFromGround);
+Vector3 globalDebug[NUM_LEGS], localDebug[NUM_LEGS];
 
 enum StandPhase {STAND_ADJUSTING, STAND_HOLD};
 StandPhase StandingPhase;
@@ -22,19 +23,19 @@ unsigned int legAdjustTimeOffset = 100;
 bool moveAllAtOnce = false;
 
 void StandingState::init() {
-  Serial.println("Standing State.");
+  Serial.println("Standing State."); blinkLED();
   cGait = getGait(currentGait);
   moveAllAtOnce = (previousState == sleepState);
   calculateLegAdjustOrder();
-  memcpy(standingStartPoints, currentLegPositions, sizeof(currentLegPositions));
-  standingEndPoint = Vector3(0, distanceFromCenter, distanceFromGround);
-
+  for (int i = 0; i < NUM_LEGS; i++) {
+    standingStartPoints[i] = feet[i].currentPos;
+  }
   // Calculate the inbetween and ending points
   for (int i = 0; i < 6; i++) {
     Vector3 mid = standingStartPoints[i];
-    mid.x = (mid.x + standingEndPoint.x) * 0.5f;
-    mid.y = (mid.y + standingEndPoint.y) * 0.5f;
-    mid.z = max(mid.z, standingEndPoint.z) + 60.0f;
+    mid.x = (mid.x + standingEndPoint.x) * 0.5;
+    mid.y = (mid.y + standingEndPoint.y) * 0.5;
+    mid.z = max(mid.z, standingEndPoint.z) + 60.0;
 
     standingInBetweenPoints[i] = mid;
     SCPA[i][0] = standingStartPoints[i];
@@ -42,14 +43,14 @@ void StandingState::init() {
     SCPA[i][2] = standingEndPoint;
     standProgress[i] = 0;
   }
-  startTime = millis();
-  StandingPhase = STAND_ADJUSTING;
+  startTime = millis(); StandingPhase = STAND_ADJUSTING;
 }
 
 void StandingState::exit() {
 }
 
 void StandingState::loop() {
+  motionStartTime = micros();
   if (StandingPhase == STAND_ADJUSTING) {bool allDone = true;
     for (int i = 0; i < 6; i++) {int leg = legAdjustOrder[i];
       if (standProgress[leg] < points) {allDone = false;
@@ -63,74 +64,50 @@ void StandingState::loop() {
     if (allDone) {StandingPhase = STAND_HOLD;}
   }
   else if (StandingPhase == STAND_HOLD) {
-    standingEndPoint = Vector3(0, distanceFromCenter, distanceFromGround);
+    updateFootContact(); updateFootCorrection();
+    if(enableStabilization) stabilization(STANDING_MODE);
+    else bodyTargetFilt = {0,0,0,{0,0,0,1}};
 
-    #if DEBUG_GYRO
-    static uint32_t lastDebug = 0;
-    bool printDebug = false;
-
-    if (millis() - lastDebug >= 100) { // 10 Hz
-      lastDebug = millis();
-      printDebug = true;
-
-      Serial.println("\n========= STANDING DEBUG =========");
-      Serial.print("Pitch Raw : "); Serial.print(pitch, 1);
-      Serial.print("\tPitch Filt : "); Serial.println(pitchFiltered, 1);
-
-      Serial.print("Roll Raw  : "); Serial.print(roll, 1);
-      Serial.print("\tRoll Filt : "); Serial.println(rollFiltered, 1);
-      Serial.println("----------------------------------");
-    }
-    #endif
-
-    stabilization(STANDING_MODE);
-
-    for (int i = 0; i < 6; i++) {
-      Vector3 bodyPoint = convertLocalLegPointToGlobal(standingEndPoint, i);
-
-      bodyPoint.x -= balanceOutput.xShift;
-      bodyPoint.y -= balanceOutput.yShift;
-
-      Vector3 beforeIK = bodyPoint;
-      //bodyPoint = bodyIK(bodyPoint, balanceOutput.rollOffset, balanceOutput.pitchOffset);
-      Vector3 afterIK = bodyPoint;
-
-      bodyPoint.z += bodyPoint.x * sin(balanceOutput.rollOffset)
-                   - bodyPoint.y * sin(balanceOutput.pitchOffset);
-
-      Vector3 localPoint = convertGlobalLegPointToLocal(bodyPoint, i);
+    for (int i = 0; i < NUM_LEGS; i++) {
+      Vector3 targetPoint = standingEndPoint;
+      if (enableStabilization) targetPoint.z += feet[i].correction;
+      Vector3 globalPoint = convertLocalLegPointToGlobal(targetPoint, i);
+      if (enableStabilization) globalPoint = applyBodyControl(globalPoint);
+      Vector3 localPoint = convertGlobalLegPointToLocal(globalPoint, i);
+      globalDebug[i] = globalPoint; localDebug[i] = localPoint;
       moveToPos(i, localPoint);
+
+      #if DEBUG_STAND
+      static uint32_t lastLegPrint = 0;
+      if (millis() - lastLegPrint >= 100) {
+        lastLegPrint = millis();
+        Serial.println("\n================ STAND ================");
+        for(int i=0;i<NUM_LEGS;i++) {
+          Serial.print("Leg "); Serial.print(i);
+          Serial.print(" | Global "); Serial.print(globalDebug[i].x,1);
+          Serial.print("  "); Serial.print(globalDebug[i].y,1);
+          Serial.print("  "); Serial.print(globalDebug[i].z,1);
+          Serial.print(" | Lokal "); Serial.print(localDebug[i].x,1);
+          Serial.print("  "); Serial.print(localDebug[i].y,1);
+          Serial.print("  "); Serial.print(localDebug[i].z,1);
+          Serial.print(" | Corr "); Serial.print(feet[i].correction,2);
+          Serial.print(" | Contact ");Serial.println(feet[i].contact);
+        }
+        Serial.println("======================================");
+      }
+      #endif
 
       //SCPA[i][2] = standingEndPoint;
       //moveToPos(i, standingEndPoint);
-
-      #if DEBUG_GYRO
-      if (printDebug) {
-        Serial.print("\nLeg "); Serial.println(i);
-        Serial.print("Global Before : "); Serial.print(beforeIK.x, 2);
-        Serial.print(", "); Serial.print(beforeIK.y, 2);
-        Serial.print(", "); Serial.println(beforeIK.z, 2);
-
-        Serial.print("Global After  : "); Serial.print(afterIK.x, 2);
-        Serial.print(", "); Serial.print(afterIK.y, 2);
-        Serial.print(", "); Serial.println(afterIK.z, 2);
-
-        Serial.print("Local Final   : "); Serial.print(localPoint.x, 2);
-        Serial.print(", "); Serial.print(localPoint.y, 2);
-        Serial.print(", "); Serial.println(localPoint.z, 2);
-        Serial.println("----------------------");
-      }
-      #endif
     }
   }
+  motionEndTime = micros(); motionLatency = motionEndTime - motionStartTime;
 }
 
-void StandingState::calculateLegAdjustOrder(){
+void StandingState::calculateLegAdjustOrder() {
   // Fill with indices 0..5
-  for (int i = 0; i < 6; i++) {legAdjustOrder[i] = i;}
-
+  for (int i = 0; i < NUM_LEGS; i++) legAdjustOrder[i] = i;
   // Sort indices by z value, highest first
   std::sort(legAdjustOrder, legAdjustOrder + 6, [](int a, int b) {
-    return currentLegPositions[a].z > currentLegPositions[b].z; });
+    return feet[a].currentPos.z > feet[b].currentPos.z; });
 }
-

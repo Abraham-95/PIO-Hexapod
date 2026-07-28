@@ -111,6 +111,10 @@ Vector3 Vector3::operator+(Vector3 val) {
     return Vector3(x + val.x, y + val.y, z + val.z);
 }
 
+Vector3 Vector3::operator-(Vector3 val) {
+    return Vector3(x - val.x, y - val.y, z - val.z);
+}
+
 String Vector3::toString() {
     String xs = String(x);
     String ys = String(y);

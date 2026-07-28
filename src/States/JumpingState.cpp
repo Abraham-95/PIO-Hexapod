@@ -27,7 +27,7 @@ const int landTime    = 180;
 
 void JumpingState::init() {
   Serial.println("Jumping State.");
-  for(int i=0;i<6;i++){jumpBasePoints[i] = currentLegPositions[i];}
+  for(int i=0;i<6;i++){jumpBasePoints[i] = feet[i].currentPos;}
   jumpPhase = JUMP_IDLE;
 }
 

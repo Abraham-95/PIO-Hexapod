@@ -12,7 +12,7 @@ const float rotationSensitivity = 0.3f; // Sensitivity for turning with right jo
 void GyroState::init() {
   Serial.println("Gyro State.");
   for (int i = 0; i < 6; i++) {
-    basePoints[i] = currentLegPositions[i]; // Assuming currentLegPositions are local neutral points
+    basePoints[i] = feet[i].currentPos; // Assuming feet[i].currentPos are local neutral points
   }
   // Initialize smoothed vectors
   joyLCurrentVector = Vector2(0,0);

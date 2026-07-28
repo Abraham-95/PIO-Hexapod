@@ -9,34 +9,37 @@ Hexapod_Sensor_Data_Package hex_sensor_data;
 unsigned long rc_last_received_time = 0;
 unsigned long lastSignalMillis = 0;
 
+uint32_t uartReceiveEnd = 0; uint32_t comDelay = 0;
+bool newControlPacket = false;
+volatile uint32_t txStartTime = 0;
+volatile bool txTriggered = false;
+volatile uint32_t txInterruptCount = 0;
+
 byte receiveType = RC_CONTROL_DATA;
 bool controllerConnected = false;
 
-int16_t gyroRoll  = 0;
-int16_t gyroPitch = 0;
-int16_t gyroYaw   = 0;
-
-#if DEBUG_UART_RX
+#if DEBUG_LATENCY
 static uint32_t packetCount = 0;
 static uint32_t checksumErrorCount = 0;
-static uint32_t lastDebugPrint = 0;
 #endif
 
-void setupCom() {
-  pinMode(LED_BUILTIN, OUTPUT);
-  digitalWrite(LED_BUILTIN, LOW);
+void txStartISR() {txStartTime = micros(); txTriggered = true; txInterruptCount++;}
 
+void setupCom() {
   Serial.begin(115200);
   Serial3.begin(115200);
   Serial3.setTimeout(50);
 
-  initializeHexPayload();
-  initializeControllerPayload();
+  pinMode(LED_BUILTIN, OUTPUT); pinMode(UART_TRIGGER_PIN, INPUT_PULLUP);
+  digitalWrite(LED_BUILTIN, LOW);
+
+  attachInterrupt(digitalPinToInterrupt(UART_TRIGGER_PIN), txStartISR, RISING);
+
+  initializeHexPayload(); initializeControllerPayload();
 }
 
 void blinkLED() {
-  digitalWrite(LED_BUILTIN, HIGH); delay(50);
-  digitalWrite(LED_BUILTIN, LOW); delay(50);
+  digitalWrite(LED_BUILTIN, HIGH); delay(100); digitalWrite(LED_BUILTIN, LOW); delay(50);
 }
 
 void initializeHexPayload() {
@@ -52,12 +55,9 @@ void initializeControllerPayload() {
     // control package
     rc_control_data.type = RC_CONTROL_DATA;
 
-    rc_control_data.axisX = 0;
-    rc_control_data.axisY = 0;
-    rc_control_data.axisRX = 0;
-    rc_control_data.axisRY = 0;
-    rc_control_data.gyro_X = 0;
-    rc_control_data.gyro_Y = 0;
+    rc_control_data.axisX = 0; rc_control_data.axisY = 0;
+    rc_control_data.axisRX = 0; rc_control_data.axisRY = 0;
+    rc_control_data.gyro_X = 0; rc_control_data.gyro_Y = 0;
     rc_control_data.gyro_Z = 0;
     rc_control_data.buttons = UNPRESSED;
     rc_control_data.misc = UNPRESSED;
@@ -77,15 +77,14 @@ bool receiveComData() {
     WAIT_LENGTH, WAIT_DATA, WAIT_CHECKSUM
   } state = WAIT_HEADER1;
 
-  static uint8_t type;
-  static uint8_t length;
-  static uint8_t data[16];
-  static uint8_t index;
+  static uint8_t type; static uint8_t length;
+  static uint8_t data[16]; static uint8_t index;
   static uint8_t checksum;
+  static RC_Control_Data_State lastData;
 
   while (Serial3.available()) {
     uint8_t byteIn = Serial3.read();
-    switch(state) {
+    switch (state) {
       case WAIT_HEADER1: {
         checksum = 0;
         if (byteIn == HEADER1) {state = WAIT_HEADER2;} break;}
@@ -102,9 +101,14 @@ bool receiveComData() {
         if (index >= length) {state = WAIT_CHECKSUM;} break;}
       case WAIT_CHECKSUM: {
         if (checksum == byteIn) {
-      #if DEBUG_UART_RX
-        packetCount++;
-      #endif
+          uartReceiveEnd = micros();
+          if (txTriggered) {
+              comDelay = uartReceiveEnd - txStartTime;
+              txTriggered = false;
+          }
+          #if DEBUG_LATENCY
+            packetCount++;
+          #endif
           if (type == TYPE_CONTROL && length == 7) {
             rc_control_data.buttons   = data[0];
             rc_control_data.misc      = data[1];
@@ -113,43 +117,36 @@ bool receiveComData() {
             rc_control_data.axisY     = (int8_t)data[4];
             rc_control_data.axisRX    = (int8_t)data[5];
             rc_control_data.axisRY    = (int8_t)data[6];
+
             rc_last_received_time = millis();
-          }
-          else if (type == TYPE_EVENT && length == 1) {
-          switch(data[0]) {
-            case EVENT_CONNECTED: // Controller Connected
-              controllerConnected = true;
-              sendRobotData();
-              break;
-            case EVENT_DISCONNECTED: // Controller Disconnected
-                controllerConnected = false; break;
+          } else if (type == TYPE_EVENT && length == 1) {
+            switch (data[0]) {
+              case EVENT_CONNECTED: // Controller Connected
+                controllerConnected = true; sendRobotData(); break;
+              case EVENT_DISCONNECTED: // Controller Disconnected
+                  controllerConnected = false; break;
             }
           } else {
-      #if DEBUG_UART_RX
-        checksumErrorCount++;
-      #endif
+          #if DEBUG_LATENCY
+            checksumErrorCount++;
+          #endif
           }
         }
         state = WAIT_HEADER1; break;
       }
     }
   }
-  #if DEBUG_UART_RX
-  if (millis() - lastDebugPrint > 100) {  // 5x per detik max
-    lastDebugPrint = millis();
-    Serial.println("======== UART RX DEBUG ========");
-    Serial.print("Packets OK : "); Serial.println(packetCount);
-    Serial.print("Checksum Err : "); Serial.println(checksumErrorCount);
-    Serial.print("Buttons: 0x"); Serial.println(rc_control_data.buttons, HEX);
-    Serial.print("Misc   : 0x"); Serial.println(rc_control_data.misc, HEX);
-    Serial.print("DPad   : 0x"); Serial.println(rc_control_data.dpad, HEX);
-    Serial.print("LX: "); Serial.print(rc_control_data.axisX);
-    Serial.print("  LY: "); Serial.print(rc_control_data.axisY);
-    Serial.print("  RX: "); Serial.print(rc_control_data.axisRX);
-    Serial.print("  RY: "); Serial.println(rc_control_data.axisRY);
-    Serial.println("===============================");
-  }
-  #endif
+  bool changed =
+  (lastData.buttons != rc_control_data.buttons) ||
+  (lastData.misc    != rc_control_data.misc) ||
+  (lastData.dpad    != rc_control_data.dpad) ||
+  (lastData.axisX   != rc_control_data.axisX) ||
+  (lastData.axisY   != rc_control_data.axisY) ||
+  (lastData.axisRX  != rc_control_data.axisRX) ||
+  (lastData.axisRY  != rc_control_data.axisRY);
+
+  if (changed) {newControlPacket = true; lastData = rc_control_data;}
+  if (txTriggered && (micros() - txStartTime > 5000)) txTriggered = false;
 
   if (millis() - rc_last_received_time > INTERVAL_MS_SIGNAL_LOST) {
     rc_control_data.axisX = 0; rc_control_data.axisY = 0;
@@ -163,13 +160,9 @@ bool receiveComData() {
 }
 
 ButtonEvent readButtonEvent() {
-  static uint8_t prevButtons = 0;
-  static uint8_t prevDpad    = 0;
-
+  static uint8_t prevButtons = 0; static uint8_t prevDpad    = 0;
   ButtonEvent event = BUTTON_NONE;
-
-  uint8_t b = rc_control_data.buttons;
-  uint8_t d = rc_control_data.dpad;
+  uint8_t b = rc_control_data.buttons; uint8_t d = rc_control_data.dpad;
 
   if ((b & 0x01) && !(prevButtons & 0x01)) event = BUTTON_X;
   else if ((b & 0x04) && !(prevButtons & 0x04)) event = BUTTON_SQUARE;
@@ -180,25 +173,18 @@ ButtonEvent readButtonEvent() {
   else if ((d & 0x08) && !(prevDpad & 0x08)) event = BUTTON_DPAD_LEFT;
   else if ((d & 0x04) && !(prevDpad & 0x04)) event = BUTTON_DPAD_RIGHT;
 
-  prevButtons = b;
-  prevDpad = d;
-
+  prevButtons = b; prevDpad = d;
   //if(event != BUTTON_NONE) blinkLED();
-
   return event;
 }
 
 void sendRobotData() {
-    static uint8_t lastState = 255;
-    static uint8_t lastGait  = 255;
+    static uint8_t lastState = 255; static uint8_t lastGait  = 255;
+    uint8_t state = getStateCode(); uint8_t gait  = getGaitCode();
 
-    uint8_t state = getStateCode();
-    uint8_t gait  = getGaitCode();
+    if (state == lastState && gait == lastGait) return;
 
-    if(state == lastState && gait == lastGait) return;
-
-    lastState = state;
-    lastGait  = gait;
+    lastState = state; lastGait  = gait;
 
     RobotStatusPacket packet;
     packet.header = 0xAA;

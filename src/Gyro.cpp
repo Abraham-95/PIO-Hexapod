@@ -1,153 +1,214 @@
 #include "Gyro.h"
 
-BNO080 myIMU;
-float roll = 0; float pitch = 0; float yaw = 0;
-float pitchFiltered = 0; float rollFiltered = 0;
+BNO08x myIMU;
+bool enableStabilization = true;
 
-float gyroDt = 0;
-uint32_t lastGyroTime = 0;
+Quaternion quat = {0,0,0,1}; float trimIntegralX = 0, trimIntegralY = 0;
+Vector3 gyro = {0,0,0}, linAccel = {0,0,0}, bodyVel = {0,0,0};
+BodyTarget bodyTarget = {0,0,0,{0,0,0,1}};
+BodyTarget bodyTargetFilt = {0,0,0,{0,0,0,1}};
 
-float comPosX = 0; float comVelX = 0;
-float comPosY = 0; float comVelY = 0;
-float zmpX = 0; float zmpY = 0;
-
-float prevComPosX = 0; float prevComPosY = 0;
-float prevComVelX = 0; float prevComVelY = 0;
-
-static float pitchOffsetFilt = 0;
-static float rollOffsetFilt = 0;
-
-BalanceOutput balanceOutput;
-
-bool headingLock = false;
-float lockYaw = 0;
-
-void setupGyro() {
-  delay(100);
-  Wire.begin(SDA_PIN, SCL_PIN);
-  Wire.setClock(400000);
-
-  // Start BNO080 at 0x4B
-  if (!myIMU.begin(BNO_ADDR, Wire)) {
-    while (1) delay(10);
-  }
-  // Enable Euler angles (via Rotation Vector)
-  myIMU.enableRotationVector(10); // 50ms (20Hz)
+void setReports() {
+  myIMU.enableGyroIntegratedRotationVector();
+  myIMU.enableLinearAccelerometer();
 }
 
-void gyroUpdate() {
-  if (myIMU.dataAvailable()) {
-    // Convert radians to degrees & switch Roll & Pitch to match body axes
-    pitch = -myIMU.getRoll()  * 180.0f / PI;
-    roll  = myIMU.getPitch() * 180.0f / PI;
-    yaw   = myIMU.getYaw()   * 180.0f / PI;
+void setupIMU() {
+  Wire.begin();
+  if (!myIMU.begin(BNO_ADDR, Wire, INT, RST)) {Serial.println("BNO08x not found!"); while (1);}
+  setReports(); delay(100);
+}
+
+void imuUpdate() {
+  if (myIMU.wasReset()) {Serial.println("Sensor was reset "); setReports();}
+  if (myIMU.getSensorEvent()) {
+    switch (myIMU.getSensorEventID()) {
+      case SENSOR_REPORTID_GYRO_INTEGRATED_ROTATION_VECTOR: {
+        // Value set to match robot orientation ( x -> y)
+        quat.x = -myIMU.getGyroIntegratedRVI();
+        quat.y = myIMU.getGyroIntegratedRVJ();
+        quat.z = -myIMU.getGyroIntegratedRVK();                 // CW+
+        quat.w = myIMU.getGyroIntegratedRVReal();
+        float rawGyroX = -myIMU.getGyroIntegratedRVangVelX();
+        float rawGyroY = myIMU.getGyroIntegratedRVangVelY();
+        float rawGyroZ = -myIMU.getGyroIntegratedRVangVelZ();   // CW+
+        gyro.x += 0.40*(rawGyroX - gyro.x);
+        gyro.y += 0.40*(rawGyroY - gyro.y);
+        gyro.z += 0.40*(rawGyroZ - gyro.z);
+        break;}
+      case SENSOR_REPORTID_LINEAR_ACCELERATION: {
+        // Value set to match robot orientation
+        float rawAccelX = myIMU.getLinAccelX();
+        float rawAccelY = myIMU.getLinAccelY();
+        linAccel.x += 0.02*(rawAccelX - linAccel.x);
+        linAccel.y += 0.02*(rawAccelY - linAccel.y);
+      break;}
+    }
   }
-  pitchFiltered += 0.35f * (pitch - pitchFiltered);
-  rollFiltered  += 0.35f * (roll - rollFiltered);
-
-  rc_control_data.gyro_X = (int16_t)rollFiltered;
-  rc_control_data.gyro_Y = (int16_t)pitchFiltered;
-  rc_control_data.gyro_Z = (int16_t)yaw;
-
-  uint32_t now = millis();
-  gyroDt = (now - lastGyroTime) * 0.001f;
-  lastGyroTime = now;
-
-  if(gyroDt <= 0 || gyroDt > 0.05f) gyroDt = 0.01f;
 }
 
 void stabilization(BalanceMode mode) {
-  // Stabilization Tuning Parameters
-  float deadband, Kp, Kd, pitchGain, rollGain, shiftGain;
+  // Feed Forward
+  Quaternion quatRel = quat;
+  if (abs(quatRel.x) < 0.004) quatRel.x = 0;
+  if (abs(quatRel.y) < 0.004) quatRel.y = 0;
 
-  switch(mode) {
-    case STANDING_MODE:
-      deadband  = 1.0f;
-      Kp = 0.15f; Kd = 0.05f; shiftGain = 1.0f;
-      pitchGain = 0.7f; rollGain  = 0.8f;
-      break;
-    case WALKING_MODE:
-      deadband  = 1.0f;
-      Kp = 0.15f; Kd = 0.05f; shiftGain = 1.0f;
-      pitchGain = 0.7f; rollGain  = 0.8f;
-      break;
-    default:
-      deadband  = 1.0f;
-      Kp = 0.15f; Kd = 0.05f; shiftGain = 1.0f;
-      pitchGain = 0.7f; rollGain  = 0.8f;
-      break;
-  }
-  // IMU Compensation
-  float pitchComp = constrain(pitchFiltered, -45.0f, 45.0f);
-  float rollComp  = constrain(rollFiltered , -45.0f, 45.0f);
+  quatRel.z = 0; float normSq = sq(quatRel.x) + sq(quatRel.y);
+  quatRel.w = sqrt(max(0.0f, 1.0f - normSq));
+  // Trim Integral
+  float kiTrim = 0.05, maxTrim = radians(10.0);
+  float trimGy = 0.02, dt = 1.0/125.0;
+  if (quatRel.x != 0 || quatRel.y != 0) {
+    trimIntegralX += quatRel.x * kiTrim; trimIntegralY += quatRel.y * kiTrim;
+  } else {trimIntegralX *= 0.98; trimIntegralY *= 0.98;}
+  trimIntegralX = constrain(trimIntegralX, -maxTrim, maxTrim);
+  trimIntegralY = constrain(trimIntegralY, -maxTrim, maxTrim);
 
-  if(abs(pitchComp) <= deadband) pitchComp = 0;
-  if(abs(rollComp)  <= deadband) rollComp = 0;
+  Quaternion intCorr;
+  intCorr.x = trimIntegralX*0.5; intCorr.y = trimIntegralY*0.5; intCorr.z = 0;
+  float n2 = sq(intCorr.x)+sq(intCorr.y);
+  intCorr.w = sqrt(max(0.0, 1.0 - n2));
 
-  // Center of Mass (COM) Estimation
-  float bodyHeight = abs(distanceFromGround);
-  comPosX = constrain(bodyHeight * radians(pitchComp), -30, 30);
-  comPosY = constrain(bodyHeight * radians(rollComp), -30, 30);
+  Quaternion feedforwardCorr = quatMultiply(quatRel, intCorr);;
+  // Trim Gyro
+  Quaternion trim = {gyro.x*trimGy, gyro.y*trimGy, 0, 1};
+  float n = sqrt(sq(trim.w) + sq(trim.x) + sq(trim.y));
+  trim.w /= n; trim.x /= n; trim.y /= n;
 
-  comVelX = (comPosX - prevComPosX) / gyroDt;
-  comVelY = (comPosY - prevComPosY) / gyroDt;
-  prevComPosX = comPosX; prevComPosY = comPosY;
-
-  static float velFilteredX = 0; static float velFilteredY = 0;
-  velFilteredX = 0.8f * velFilteredX + 0.2f * comVelX;
-  velFilteredY = 0.8f * velFilteredY + 0.2f * comVelY;
-  comVelX = velFilteredX; comVelY = velFilteredY;
-
+  bodyTarget.rot = slerp(feedforwardCorr, quatMultiply(feedforwardCorr, trim), 0.2);
   // Support Polygon
-  Vector2 supportCenter;
-  supportCenter.x=0; supportCenter.y=0;
-
-  for(int i=0;i<6;i++) {
-    supportCenter.x += currentLegPositions[i].x;
-    supportCenter.y += currentLegPositions[i].y;
+  Vector2 spCenter = {0,0}; int count = 0;
+  float countFilt = 0; bool comEngaged = false;
+  for (int i = 0; i < NUM_LEGS; i++) {
+    if (feet[i].contact) {
+      Vector3 g = convertLocalLegPointToGlobal(feet[i].currentPos, i);
+      spCenter.x += g.x; spCenter.y += g.y; count++;
+    }
   }
-  const float nominalCenterY = 65.0f;
-  supportCenter.x = supportCenter.x / 6.0f;
-  supportCenter.y = (supportCenter.y / 6.0f) - nominalCenterY;
+  if (count > 0) {spCenter.x /= count; spCenter.y /= count;}
+  countFilt += 0.05*((float)count - countFilt);
+  if (!comEngaged && countFilt >= 4.5) comEngaged = true;
+  if (comEngaged && countFilt < 3.0) comEngaged = false;
+  float comErrorX = comEngaged ? -spCenter.x : 0;
+  float comErrorY = comEngaged ? -spCenter.y : 0;
+  // COM Shift
+  float pivotHeight = abs(distanceFromGround);
+  float shiftX = pivotHeight * tan(quatRel.y);
+  float shiftY = pivotHeight * tan(quatRel.x);
+  bodyVel.x = 0.95*bodyVel.x + linAccel.x*dt;
+  bodyVel.y = 0.95*bodyVel.y + linAccel.y*dt;
+  float shiftVelX = -bodyVel.x, shiftVelY = -bodyVel.y;
+  float tilt = sqrt(sq(quatRel.x) + sq(quatRel.y));
+  float kVel = constrain(tilt/0.25, 0.0, 1.0);
+  float kCom  = constrain(tilt/0.15, 0.0, 1.0);
 
-  // ZMP: Zero Moment Point
-  zmpX = comPosX;
-  zmpY = comPosY;
+  bodyTarget.x = constrain(shiftX + kVel*shiftVelX + kCom*comErrorX, -25, 25);
+  bodyTarget.y = constrain(shiftY + kVel*shiftVelY + kCom*comErrorY, -25, 25);
+  bodyTarget.z = -constrain(tilt*30, 0, 20);
 
-  // PD Controller
-  float errorX = zmpX - supportCenter.x;
-  float errorY = zmpY - supportCenter.y;
+  bodyTargetFilt.rot = slerp(bodyTargetFilt.rot, bodyTarget.rot, 0.20);
+  bodyTargetFilt.x += 0.30*(bodyTarget.x - bodyTargetFilt.x);
+  bodyTargetFilt.y += 0.20*(bodyTarget.y - bodyTargetFilt.y);
+  bodyTargetFilt.z += 0.20*(bodyTarget.z - bodyTargetFilt.z);
 
-  if(abs(errorX) < 1.0f) errorX = 0;
-  if(abs(errorY) < 1.0f) errorY = 0;
-
-  balanceOutput.xShift = constrain(Kp * errorX + Kd * comVelX * shiftGain, -20, 20);
-  balanceOutput.yShift = constrain(Kp * errorY + Kd * comVelY * shiftGain, -20, 20);
-
-  // Body Leveling
-  pitchOffsetFilt += 0.15f * ((-radians(pitchComp * pitchGain)) - pitchOffsetFilt);
-  rollOffsetFilt += 0.15f * ((-radians(rollComp * rollGain)) - rollOffsetFilt);
-
-  balanceOutput.pitchOffset = pitchOffsetFilt;
-  balanceOutput.rollOffset = rollOffsetFilt;
-
-  #if DEBUG_GYRO
+  #if DEBUG_IMU
   static uint32_t lastPrint = 0;
-  if(millis() - lastPrint > 100) {
+  if (millis() - lastPrint >= 100) {
     lastPrint = millis();
-    Serial.println("\n========= BALANCE DEBUG =========");
-    Serial.print("Pitch : "); Serial.print(pitchFiltered, 2);
-    Serial.print("\tRoll : "); Serial.println(rollFiltered, 2);
-    Serial.print("PitchComp : "); Serial.print(pitchComp);
-    Serial.print("\tRollComp : "); Serial.println(rollComp);
-    Serial.print("Body Shift X : "); Serial.print(balanceOutput.xShift, 2);
-    Serial.print("\tBody Shift Y : "); Serial.println(balanceOutput.yShift, 2);
-    Serial.print("Pitch Offset : "); Serial.print(degrees(balanceOutput.pitchOffset), 2);
-    Serial.print("\tRoll Offset : "); Serial.println(degrees(balanceOutput.rollOffset), 2);
-    Serial.println("================================");
- }
-#endif
+    Serial.println("\n================ IMU ================");
+    Serial.print("Quat : "); Serial.print(quat.w,3);
+    Serial.print("  "); Serial.print(quat.x,3);
+    Serial.print("  "); Serial.print(quat.y,3);
+    Serial.print("  "); Serial.println(quat.z,3);
+    Serial.print("Gyro : "); Serial.print(gyro.x,2);
+    Serial.print("  "); Serial.print(gyro.y,2);
+    Serial.print("  "); Serial.println(gyro.z,2);
+    Serial.print("LinAccel : "); Serial.print(linAccel.x,2);
+    Serial.print("  "); Serial.println(linAccel.y,2);
+    Serial.println("----------- ERROR -----------");
+    Serial.print("Err : "); Serial.print(quatRel.x,3);
+    Serial.print("  "); Serial.print(quatRel.y,3);
+    Serial.print("  "); Serial.println(quatRel.z,3);
+    Serial.println("----------- SUPPORT POLYGON -----------");
+    Serial.print("SC : "); Serial.print(spCenter.x,2);
+    Serial.print("  "); Serial.println(spCenter.y,2);
+    Serial.print("COM Error : "); Serial.print(comErrorX,2);
+    Serial.print("  "); Serial.println(comErrorY,2);
+    Serial.print("Tilt : "); Serial.println(tilt,2);
+    Serial.println("----------- COM -----------");
+    Serial.print("BodyVel : "); Serial.print(bodyVel.x,2);
+    Serial.print("  "); Serial.println(bodyVel.y,2);
+    Serial.print("Shift : "); Serial.print(bodyTarget.x,2);
+    Serial.print("  "); Serial.print(bodyTarget.y,2);
+    Serial.print("  "); Serial.println(bodyTarget.z,2);
+    Serial.println("----------- TARGET -----------");
+    Serial.print("Target Rot : "); Serial.print(bodyTarget.rot.w,2);
+    Serial.print("  "); Serial.print(bodyTarget.rot.x,2);
+    Serial.print("  "); Serial.print(bodyTarget.rot.y,2);
+    Serial.print("  "); Serial.println(bodyTarget.rot.z,2);
+    Serial.print("Filt Rot : "); Serial.print(bodyTargetFilt.rot.w,2);
+    Serial.print("  "); Serial.print(bodyTargetFilt.rot.x,2);
+    Serial.print("  "); Serial.print(bodyTargetFilt.rot.y,2);
+    Serial.print("  "); Serial.println(bodyTargetFilt.rot.z,2);
+    Serial.println("=====================================");
+  }
+  #endif
 }
+
+Quaternion slerp(Quaternion q1, Quaternion q2, float t) {
+  float dot = q1.w*q2.w + q1.x*q2.x + q1.y*q2.y + q1.z*q2.z;
+  if (dot < 0.0) {dot = -dot; q2.x = -q2.x; q2.y = -q2.y; q2.z = -q2.z; q2.w = -q2.w;}
+  if (dot > 0.9995) {
+    Quaternion r;
+    r.x = q1.x + t*(q2.x - q1.x); r.y = q1.y + t*(q2.y - q1.y);
+    r.z = q1.z + t*(q2.z - q1.z); r.w = q1.w + t*(q2.w - q1.w);
+
+    float n = sqrt(r.x*r.x + r.y*r.y + r.z*r.z + r.w*r.w);
+    r.x /= n; r.y /= n; r.z /= n; r.w /= n;
+    return r;
+  }
+  float theta = acos(dot); float sinTheta = sin(theta);
+  float a = sin((1 - t) * theta) / sinTheta;
+  float b = sin(t * theta) / sinTheta;
+
+  Quaternion r;
+  r.x = a*q1.x + b*q2.x; r.y = a*q1.y + b*q2.y;
+  r.z = a*q1.z + b*q2.z; r.w = a*q1.w + b*q2.w;
+  return r;
+}
+
+Quaternion quatMultiply(Quaternion a, Quaternion b) {
+  Quaternion r;
+  r.w = a.w*b.w - a.x*b.x - a.y*b.y - a.z*b.z;
+  r.x = a.w*b.x + a.x*b.w + a.y*b.z - a.z*b.y;
+  r.y = a.w*b.y - a.x*b.z + a.y*b.w + a.z*b.x;
+  r.z = a.w*b.z + a.x*b.y - a.y*b.x + a.z*b.w;
+  return r;
+}
+
+Vector3 rotateBodyPoint(Vector3 point, BodyTarget& body) {
+  Quaternion q = body.rot;
+  float xx = q.x*q.x, yy = q.y*q.y, zz = q.z*q.z;
+  float xy = q.x*q.y, xz = q.x*q.z, yz = q.y*q.z;
+  float wx = q.w*q.x, wy = q.w*q.y, wz = q.w*q.z;
+  Vector3 out;
+  out.x = (1 - 2*(yy + zz))*point.x + (2*(xy - wz))*point.y + (2*(xz + wy))*point.z;
+  out.y = (2*(xy + wz))*point.x + (1 - 2*(xx + zz))*point.y + (2*(yz - wx))*point.z;
+  out.z = (2*(xz - wy))*point.x + (2*(yz + wx))*point.y + (1 - 2*(xx + yy))*point.z;
+  return out;
+}
+
+Vector3 translateBodyPoint(Vector3 point, BodyTarget& body) {
+  point.x += body.x; point.y += body.y; point.z += body.z;
+  return point;
+}
+
+Vector3 applyBodyControl(Vector3 point) {
+  point = rotateBodyPoint(point, bodyTargetFilt);
+  point = translateBodyPoint(point, bodyTargetFilt);
+  return point;
+}
+
 
 
 
