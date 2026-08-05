@@ -17,7 +17,6 @@ void SleepState::exit() {
 }
 
 void SleepState::loop() {
-  motionStartTime = micros();
   if (sleepPhase == SLEEP_MOVING) {
     bool allReached = true;
     for (int i = 0; i < 6; i++) {
@@ -31,6 +30,4 @@ void SleepState::loop() {
   else if (sleepPhase == SLEEP_HOLD) {
     for (int i = 0; i < 6; i++) {moveToPos(i, target);}
   }
-  motionEndTime = micros();
-  motionLatency = motionEndTime - motionStartTime;
 }

@@ -74,6 +74,8 @@ extern ButtonEvent readButtonEvent();
 extern bool newControlPacket;
 extern uint32_t uartReceiveEnd;
 extern uint32_t comDelay;
+extern volatile uint32_t txInterruptCount;
+
 
 void setupCom();
 void blinkLED();

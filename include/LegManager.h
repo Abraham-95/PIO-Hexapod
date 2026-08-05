@@ -10,7 +10,7 @@
 #define GOAL_POSITION_ADDR 30
 #define GOAL_POSITION_LEN 2
 #define TOTAL_SERVOS (NUM_LEGS * 3)
-#define DEBUG_LATENCY 0
+#define DEBUG_LOG_LATENCY 0
 #define DEBUG_ANGLE 0
 
 extern DYNAMIXEL::InfoSyncWriteInst_t syncWriteInfo;
@@ -30,8 +30,9 @@ extern float joyLTargetMagnitude, joyLCurrentMagnitude;
 extern Vector2 joyRTargetVector, joyRCurrentVector;
 extern float joyRTargetMagnitude, joyRCurrentMagnitude;
 
-extern uint32_t motionStartTime, motionEndTime;
-extern uint32_t motionLatency; extern float points;
+extern uint32_t ikAccumUs, motionLatency;
+extern float points;
+extern Vector3 bodyVelEstimate;
 
 extern Vector3 saved_offsets[NUM_LEGS];
 
@@ -81,7 +82,7 @@ const float globalLiftHeightMult = 0.5;
 const Vector3 baseLegCalibrationPosition = Vector3(0, coxa, femur + tibia);
 
 const int TIME_TO_STAND = 1000;
-const int TIME_TO_SLEEP = 200000;
+const int TIME_TO_SLEEP = 500000;
 
 Vector3 posToAngle(Vector3 pos);
 void setLegAngles(int leg, Vector3 angles);
@@ -92,6 +93,7 @@ void loadCalibrationOffsets();
 void updateServos();
 void updateFootContact();
 void updateFootCorrection();
+void updateKinematicVelocity();
 Vector3 convertLocalLegPointToGlobal(Vector3 localLegPoint, int legIndex);
 Vector3 convertGlobalLegPointToLocal(Vector3 globalLegPoint, int legIndex);
 

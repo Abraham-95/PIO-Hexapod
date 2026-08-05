@@ -1,5 +1,9 @@
 #include "State.h"
 
+LegState legStates[6] = {
+  Standing, Standing, Standing, Standing, Standing, Standing
+};
+
 void changeState(State* next) {
   if (next == nullptr || next == currentState) return;
   if (currentState) currentState->exit();

@@ -1,9 +1,9 @@
 #include "Gyro.h"
 
 BNO08x myIMU;
-bool enableStabilization = true;
+bool enableStabilization = false;
 
-Quaternion quat = {0,0,0,1}; float trimIntegralX = 0, trimIntegralY = 0;
+Quaternion quat = {0,0,0,1}, quatRel = {0,0,0,1}; float trimIntegralX = 0, trimIntegralY = 0;
 Vector3 gyro = {0,0,0}, linAccel = {0,0,0}, bodyVel = {0,0,0};
 BodyTarget bodyTarget = {0,0,0,{0,0,0,1}};
 BodyTarget bodyTargetFilt = {0,0,0,{0,0,0,1}};
@@ -29,6 +29,11 @@ void imuUpdate() {
         quat.y = myIMU.getGyroIntegratedRVJ();
         quat.z = -myIMU.getGyroIntegratedRVK();                 // CW+
         quat.w = myIMU.getGyroIntegratedRVReal();
+
+        quatRel = quat; quatRel.z = 0;
+        float normSq = sq(quatRel.x) + sq(quatRel.y);
+        quatRel.w = sqrt(max(0.0f, 1.0f - normSq));
+
         float rawGyroX = -myIMU.getGyroIntegratedRVangVelX();
         float rawGyroY = myIMU.getGyroIntegratedRVangVelY();
         float rawGyroZ = -myIMU.getGyroIntegratedRVangVelZ();   // CW+
@@ -48,13 +53,11 @@ void imuUpdate() {
 }
 
 void stabilization(BalanceMode mode) {
-  // Feed Forward
-  Quaternion quatRel = quat;
-  if (abs(quatRel.x) < 0.004) quatRel.x = 0;
-  if (abs(quatRel.y) < 0.004) quatRel.y = 0;
+  static Quaternion quatRelSlow = {0,0,0,1};
+  float slowAlpha = (mode == WALKING_MODE) ? 0.01 : 1.0;
 
-  quatRel.z = 0; float normSq = sq(quatRel.x) + sq(quatRel.y);
-  quatRel.w = sqrt(max(0.0f, 1.0f - normSq));
+  quatRelSlow = slerp(quatRelSlow, quatRel, slowAlpha);
+  Quaternion quatRelForCorr = (mode == WALKING_MODE) ? quatRelSlow : quatRel;
   // Trim Integral
   float kiTrim = 0.05, maxTrim = radians(10.0);
   float trimGy = 0.02, dt = 1.0/125.0;
@@ -66,10 +69,9 @@ void stabilization(BalanceMode mode) {
 
   Quaternion intCorr;
   intCorr.x = trimIntegralX*0.5; intCorr.y = trimIntegralY*0.5; intCorr.z = 0;
-  float n2 = sq(intCorr.x)+sq(intCorr.y);
-  intCorr.w = sqrt(max(0.0, 1.0 - n2));
+  float n2 = sq(intCorr.x)+sq(intCorr.y); intCorr.w = sqrt(max(0.0, 1.0 - n2));
 
-  Quaternion feedforwardCorr = quatMultiply(quatRel, intCorr);;
+  Quaternion feedforwardCorr = quatMultiply(quatRelForCorr, intCorr);;
   // Trim Gyro
   Quaternion trim = {gyro.x*trimGy, gyro.y*trimGy, 0, 1};
   float n = sqrt(sq(trim.w) + sq(trim.x) + sq(trim.y));
@@ -87,18 +89,20 @@ void stabilization(BalanceMode mode) {
   }
   if (count > 0) {spCenter.x /= count; spCenter.y /= count;}
   countFilt += 0.05*((float)count - countFilt);
-  if (!comEngaged && countFilt >= 4.5) comEngaged = true;
-  if (comEngaged && countFilt < 3.0) comEngaged = false;
+  float engageThreshold = (mode == WALKING_MODE) ? 2.5 : 4.5;
+  float disengageThreshold = (mode == WALKING_MODE) ? 1.5 : 3.0;
+  if (!comEngaged && countFilt >= engageThreshold) comEngaged = true;
+  if (comEngaged && countFilt < disengageThreshold) comEngaged = false;
   float comErrorX = comEngaged ? -spCenter.x : 0;
   float comErrorY = comEngaged ? -spCenter.y : 0;
   // COM Shift
   float pivotHeight = abs(distanceFromGround);
-  float shiftX = pivotHeight * tan(quatRel.y);
-  float shiftY = pivotHeight * tan(quatRel.x);
+  float shiftX = pivotHeight * tan(quatRelForCorr.y);
+  float shiftY = pivotHeight * tan(quatRelForCorr.x);
   bodyVel.x = 0.95*bodyVel.x + linAccel.x*dt;
   bodyVel.y = 0.95*bodyVel.y + linAccel.y*dt;
   float shiftVelX = -bodyVel.x, shiftVelY = -bodyVel.y;
-  float tilt = sqrt(sq(quatRel.x) + sq(quatRel.y));
+  float tilt = sqrt(sq(quatRelForCorr.x) + sq(quatRelForCorr.y));
   float kVel = constrain(tilt/0.25, 0.0, 1.0);
   float kCom  = constrain(tilt/0.15, 0.0, 1.0);
 
@@ -151,6 +155,32 @@ void stabilization(BalanceMode mode) {
     Serial.print("  "); Serial.print(bodyTargetFilt.rot.y,2);
     Serial.print("  "); Serial.println(bodyTargetFilt.rot.z,2);
     Serial.println("=====================================");
+  }
+  #endif
+}
+
+void logIMUCSV() {
+    #if DEBUG_LOG_CSV
+  static bool headerPrinted = false;
+  static uint32_t lastLogTime = 0;
+  if (millis() - lastLogTime >= 20) {  // 50Hz logging rate
+    lastLogTime = millis();
+    if (!headerPrinted) {
+      Serial.println("time_ms,quat_x,quat_y,tilt_deg,quat_z,contact_count,odo_vx_mms,odo_vy_mms");
+      headerPrinted = true;
+    }
+    int contactCount = 0;
+    for (int i = 0; i < NUM_LEGS; i++) if (feet[i].contact) contactCount++;
+    float tilt = degrees(2*asin(constrain(sqrt(sq(quatRel.x) + sq(quatRel.y)), -1.0, 1.0 )));
+
+    Serial.print(millis()); Serial.print(",");
+    Serial.print(quatRel.x, 5); Serial.print(",");
+    Serial.print(quatRel.y, 5); Serial.print(",");
+    Serial.print(tilt, 3); Serial.print(",");
+    Serial.print(quat.z, 5); Serial.print(",");
+    Serial.print(contactCount); Serial.print(",");
+    Serial.print(bodyVelEstimate.x, 2); Serial.print(",");
+    Serial.println(bodyVelEstimate.y, 2);
   }
   #endif
 }

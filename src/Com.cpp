@@ -6,12 +6,12 @@ RC_Settings_Data_Package rc_settings_data;
 Hexapod_Settings_Data_Package hex_settings_data;
 Hexapod_Sensor_Data_Package hex_sensor_data;
 
-unsigned long rc_last_received_time = 0;
-unsigned long lastSignalMillis = 0;
+unsigned long rc_last_received_time = 0, lastSignalMillis = 0;
 
-uint32_t uartReceiveEnd = 0; uint32_t comDelay = 0;
+uint32_t uartReceiveEnd = 0, comDelay = 0;
 bool newControlPacket = false;
 volatile uint32_t txStartTime = 0;
+volatile uint32_t rxStartTime = 0;
 volatile bool txTriggered = false;
 volatile uint32_t txInterruptCount = 0;
 
@@ -30,7 +30,7 @@ void setupCom() {
   Serial3.begin(115200);
   Serial3.setTimeout(50);
 
-  pinMode(LED_BUILTIN, OUTPUT); pinMode(UART_TRIGGER_PIN, INPUT_PULLUP);
+  pinMode(LED_BUILTIN, OUTPUT); pinMode(UART_TRIGGER_PIN, INPUT);
   digitalWrite(LED_BUILTIN, LOW);
 
   attachInterrupt(digitalPinToInterrupt(UART_TRIGGER_PIN), txStartISR, RISING);
@@ -87,7 +87,7 @@ bool receiveComData() {
     switch (state) {
       case WAIT_HEADER1: {
         checksum = 0;
-        if (byteIn == HEADER1) {state = WAIT_HEADER2;} break;}
+        if (byteIn == HEADER1) {rxStartTime = micros(); state = WAIT_HEADER2;} break;}
       case WAIT_HEADER2: {
         if (byteIn == HEADER2) {state = WAIT_TYPE;} else {state = WAIT_HEADER1;} break;}
       case WAIT_TYPE: {
@@ -103,9 +103,9 @@ bool receiveComData() {
         if (checksum == byteIn) {
           uartReceiveEnd = micros();
           if (txTriggered) {
-              comDelay = uartReceiveEnd - txStartTime;
-              txTriggered = false;
+              comDelay = uartReceiveEnd - txStartTime; txTriggered = false;
           }
+
           #if DEBUG_LATENCY
             packetCount++;
           #endif

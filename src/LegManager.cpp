@@ -1,6 +1,7 @@
 #include <Dynamixel2Arduino.h>
 #include "FlashAsEEPROM.h"
 #include "LegManager.h"
+#include "State.h"
 
 DYNAMIXEL::InfoSyncWriteInst_t syncWriteInfo;
 DYNAMIXEL::XELInfoSyncWrite_t xels[TOTAL_SERVOS];
@@ -12,8 +13,7 @@ int16_t goalRaw[TOTAL_SERVOS];
 Dynamixel2Arduino dxl(DXL_SERIAL, DXL_DIR_PIN);
 using namespace ControlTableItem;
 
-uint32_t motionStartTime = 0, motionEndTime = 0, motionLatency = 0;
-uint32_t ikStartTime = 0, ikEndTime = 0, ikLatency = 0;
+uint32_t ikAccumUs = 0, motionLatency = 0;
 uint32_t syncStartTime = 0, syncEndTime = 0, syncLatency = 0;
 uint32_t totalLatency = 0;
 int8_t calibrationOffsets[18] = {0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0};
@@ -22,6 +22,9 @@ static bool lastReading[NUM_LEGS] = {false};
 static uint32_t lastChangeTime[NUM_LEGS] = {0,0,0,0,0,0};
 FootState feet[NUM_LEGS];
 
+Vector3 prevStancePos[NUM_LEGS];
+Vector3 bodyVelEstimate = {0,0,0};
+bool wasStance[NUM_LEGS] = {false};
 float points = 1000;
 
 Vector3 saved_offsets[NUM_LEGS] = {
@@ -101,14 +104,10 @@ void setLegAngles(int leg, Vector3 angles) {
 }
 
 void moveToPos(int leg, Vector3 pos) {
-  feet[leg].currentPos = pos;
-  if (leg == 0) ikStartTime = micros();
+  feet[leg].currentPos = pos; uint32_t t0 = micros();
   Vector3 angles = posToAngle(pos);
-  setLegAngles(leg, angles);
-  if (leg == NUM_LEGS - 1) ikEndTime = micros();
-
-  if (ikEndTime > ikStartTime) ikLatency = ikEndTime - ikStartTime;
-  else ikLatency = ikStartTime - ikEndTime;
+  setLegAngles(leg, angles); uint32_t t1 = micros();
+  ikAccumUs += (t1 - t0);
 }
 
 void updateServos() {
@@ -122,20 +121,21 @@ void updateServos() {
   syncStartTime = micros();
   dxl.syncWrite(&syncWriteInfo);
   syncEndTime = micros();
-  syncLatency = syncEndTime - syncStartTime + 610;
+  syncLatency = syncEndTime - syncStartTime;
   totalLatency = comDelay + motionLatency + syncLatency;
 
-  #if DEBUG_LATENCY
-  if (newControlPacket) {
-    newControlPacket = false;
-    Serial.println("\n========= LATENCY =========");
-    Serial.print("Com Delay      : "); Serial.print(comDelay); Serial.println(" us");
-    Serial.print("Motion Process : "); Serial.print(motionLatency); Serial.println(" us");
-    Serial.print("  |- IK        : "); Serial.print(ikLatency); Serial.println(" us");
-    Serial.print("SyncWrite      : "); Serial.print(syncLatency); Serial.println(" us");
-    Serial.print("Total Process  : "); Serial.print(totalLatency); Serial.println(" us");
-    Serial.println("===========================");
+  #if DEBUG_LOG_LATENCY
+  static bool headerPrinted = false;
+  if (!headerPrinted) {
+    Serial.println("time_ms,comDelay_us,motionLatency_us,syncLatency_us,totalLatency_us");
+    headerPrinted = true;
   }
+  Serial.print(millis()); Serial.print(",");
+  Serial.print(comDelay); Serial.print(",");
+  Serial.print(motionLatency); Serial.print(",");
+  Serial.print(syncLatency); Serial.print(",");
+  Serial.println(totalLatency);
+
   #endif
 }
 
@@ -193,10 +193,10 @@ void updateFootContact() {
 }
 
 void updateFootCorrection() {
-  float corrStep = 0.5; float corrRecover = 0.03;
-  float corrMax = 10.0;
+  float corrStep = 0.5, corrRecover = 0.03, corrMax = 10.0;
   for (int i = 0; i < NUM_LEGS; i++) {
-    if (feet[i].contact) {
+    bool isSwingPhase = (legStates[i] == Lifting);
+    if (feet[i].contact || isSwingPhase) {
       feet[i].correction += (0 - feet[i].correction) * corrRecover;
     } else {
       float tilt = constrain(sqrt(sq(quat.x) + sq(quat.y)), 0.0, 0.5);
@@ -204,6 +204,35 @@ void updateFootCorrection() {
       feet[i].correction -= step;
     }
     feet[i].correction = constrain(feet[i].correction, -corrMax, 0);
+  }
+}
+
+void updateKinematicVelocity() {
+  static uint32_t lastCalcTime = 0; uint32_t now = micros();
+  float dt = (now - lastCalcTime) / 1e6f; lastCalcTime = now;
+
+  Vector3 velSum = Vector3(0,0,0); int count = 0;
+  const float MAX_PLAUSIBLE_SPEED = 3000.0;
+  for (int i = 0; i < NUM_LEGS; i++) {
+    bool isStance = (legStates[i] == Propelling) && feet[i].contact;
+    Vector3 globalPos = convertLocalLegPointToGlobal(feet[i].currentPos, i);
+
+    if (isStance && wasStance[i] && dt > 0.0001) {
+      Vector3 delta = globalPos - prevStancePos[i];
+      Vector3 legVelEstimate = delta * (-1.0 / dt);
+      float speedMag = sqrt(sq(legVelEstimate.x) + sq(legVelEstimate.y));
+      if (speedMag <= MAX_PLAUSIBLE_SPEED) {
+        velSum = velSum + legVelEstimate; count++;
+      }
+    }
+    if (isStance) prevStancePos[i] = feet[i].currentPos;
+    wasStance[i] = isStance;
+  }
+  if (count > 0) {bodyVelEstimate = velSum / (float)count;}
+  else {
+    bodyVelEstimate = bodyVelEstimate * 0.9f;
+    float mag = sqrt(sq(bodyVelEstimate.x) + sq(bodyVelEstimate.y));
+    if (mag < 1.0f) bodyVelEstimate = Vector3(0,0,0);
   }
 }
 
@@ -223,7 +252,7 @@ Vector3 convertLocalLegPointToGlobal(Vector3 localLegPoint, int legIndex){
   // Assumes Local Frame: +x Left (relative to leg), +y Outward (along leg)
   // Assumes Global Frame: +X Right, +Y Forward
 
-  float distanceFromCenterToLegBase = 76;
+  float distanceFromCenterToLegBase = 82;
   //if (legIndex == 1 || legIndex == 4) {distanceFromCenterToLegBase = 63;}
 
   // Angle relative to Global +X (Right)
@@ -255,7 +284,7 @@ Vector3 convertGlobalLegPointToLocal(Vector3 globalPoint, int legIndex){
   // Assumes Local Frame: +x Left (relative to leg), +y Outward (along leg)
   // Assumes Global Frame: +X Right, +Y Forward
 
-  float distanceFromCenterToLegBase = 76;
+  float distanceFromCenterToLegBase = 82;
   //if (legIndex == 1 || legIndex == 4) {distanceFromCenterToLegBase = 63;}
 
   // Angle relative to Global +X (Right)

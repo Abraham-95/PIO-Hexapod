@@ -31,7 +31,6 @@ void WalkingState::exit() {
 }
 
 void WalkingState::loop() {
-  motionStartTime = micros();
   double joyLx = rc_control_data.axisX;
   double joyLy = rc_control_data.axisY;
   double joyRx = rc_control_data.axisRX;
@@ -63,6 +62,7 @@ void WalkingState::loop() {
   updateFootContact(); updateFootCorrection();
   if(enableStabilization) stabilization(WALKING_MODE);
   else bodyTargetFilt = {0,0,0,{0,0,0,1}};
+  updateKinematicVelocity(); logIMUCSV();
 
   for(int i = 0; i < NUM_LEGS; i++) {
     Vector3 gaitPoint = getGaitPoint(i, cGait.pushFraction);
@@ -84,12 +84,10 @@ void WalkingState::loop() {
       if (cycleProgress[i] >= points) cycleProgress[i] -= points;
     }
   }
-  motionEndTime = micros();
-  motionLatency = motionEndTime - motionStartTime;
 }
 
 bool WalkingState::isIdle() const {
-  constexpr float WALK_IDLE_THRESHOLD = 10.0f;
+  constexpr float WALK_IDLE_THRESHOLD = 10.0;
   return abs(translationAmount) < WALK_IDLE_THRESHOLD &&
          abs(turnAmount)    < WALK_IDLE_THRESHOLD;
 }

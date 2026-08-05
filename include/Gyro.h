@@ -10,7 +10,8 @@
 #define INT A6
 #define RST A5
 #define BNO_ADDR  0x4B
-#define DEBUG_IMU 1
+#define DEBUG_LOG_CSV 1
+#define DEBUG_IMU 0
 #define DEBUG_STAND 0
 
 extern BNO08x myIMU;
@@ -27,19 +28,19 @@ enum BalanceMode {
 };
 
 extern Quaternion quat, quatBase, quatRelative;
+extern Vector3 gyro;
 extern BodyTarget bodyTarget, bodyTargetFilt;
 extern BalanceMode balanceMode;
 
 void setupIMU();
 void imuUpdate();
 void setReports();
+void logIMUCSV();
 void stabilization(BalanceMode mode);
 Quaternion slerp(Quaternion q1, Quaternion q2, float t);
 Quaternion quatMultiply(Quaternion a, Quaternion b);
-Quaternion quatConjugate(Quaternion q);
 Vector3 rotateBodyPoint(Vector3 point, BodyTarget& body);
 Vector3 translateBodyPoint(Vector3 point, BodyTarget& body);
 Vector3 applyBodyControl(Vector3 point);
-Vector3 rotateVectorByQuat(Vector3 v, Quaternion q);
 
 

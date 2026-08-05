@@ -50,9 +50,8 @@ void StandingState::exit() {
 }
 
 void StandingState::loop() {
-  motionStartTime = micros();
   if (StandingPhase == STAND_ADJUSTING) {bool allDone = true;
-    for (int i = 0; i < 6; i++) {int leg = legAdjustOrder[i];
+    for (int i = 0; i < NUM_LEGS; i++) {int leg = legAdjustOrder[i];
       if (standProgress[leg] < points) {allDone = false;
         if (moveAllAtOnce || millis() - startTime >= i * legAdjustTimeOffset) {
           standProgress[leg] = min(standProgress[leg] + 40, (int)points);
@@ -67,6 +66,7 @@ void StandingState::loop() {
     updateFootContact(); updateFootCorrection();
     if(enableStabilization) stabilization(STANDING_MODE);
     else bodyTargetFilt = {0,0,0,{0,0,0,1}};
+    logIMUCSV();
 
     for (int i = 0; i < NUM_LEGS; i++) {
       Vector3 targetPoint = standingEndPoint;
@@ -101,7 +101,6 @@ void StandingState::loop() {
       //moveToPos(i, standingEndPoint);
     }
   }
-  motionEndTime = micros(); motionLatency = motionEndTime - motionStartTime;
 }
 
 void StandingState::calculateLegAdjustOrder() {

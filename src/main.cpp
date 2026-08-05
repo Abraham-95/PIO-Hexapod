@@ -27,7 +27,7 @@ void setup() {
 
   attachServos();
   setupCom();
-  setupIMU();
+  //setupIMU();
   setGait(currentGait);
   loadCalibrationOffsets();
 
@@ -90,9 +90,11 @@ void loop() {
       }
     }
   }
+  ikAccumUs = 0;
   if (currentState) {currentState->loop();}
+  motionLatency = ikAccumUs;
   //sendRobotData();
-  imuUpdate();
+  //imuUpdate();
   updateServos();
 
   //Freq debug

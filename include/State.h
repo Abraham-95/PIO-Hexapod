@@ -71,7 +71,6 @@ class WalkingState : public State {
     float tArray[6] = {0};
     int cycleProgress[6] = {0};
 
-    LegState legStates[6];
     Vector3 cycleStartPoints[6];
 
     bool gaitChangeRequested = false;
@@ -96,6 +95,8 @@ class GyroState : public State {
 
     Vector3 basePoints[6];
 };
+
+extern LegState legStates[6];
 
 extern State *currentState;
 extern State *previousState;
