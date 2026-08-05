@@ -45,3 +45,6 @@ PIO Hexapod v1.12 -- June 23, 2026
 
 PIO Hexapod v1.13 -- June 29, 2016
  - Update Heading Lock for Walking
+
+ PIO Hexapod v1.14 -- Aug 6, 2026
+ - Update remove Heading Lock, Quaternion Stabilization
