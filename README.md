@@ -1,50 +1,145 @@
-# Hexapod Robot Project <br>
-# Framework : PlatformIO <br>
-# Platform : OpenRB-150 <br>
-# Features :
- - Microcontroller Communication
- - Finite State Machine
- - Gait Generation
- - IMU Integration
+# Hexapod Robot Framework
 
-PIO Hexapod v1.1 -- March 4, 2026
- - main.cpp, Utils.h, Utils.cpp
+**PlatformIO-based firmware framework for a 18-DOF hexapod robot using OpenRB-150 and Dynamixel AX-series servos.**
 
-PIO Hexapod v1.2 -- March 5, 2026
- - LegManager.h, LegManager.cpp
+This project is designed as a modular locomotion framework for research and development of **wireless teleoperation**, **inverse kinematics**, **gait generation**, and **IMU-based balance stabilization** on a hexapod robot platform.
 
-PIO Hexapod v1.3 -- March 6, 2026
- - State.h, State.cpp
+---
 
-PIO Hexapod v1.4 -- March 7, 2026
- - Gait.h, Gait.cpp
+## Overview
 
-PIO Hexapod v1.5 -- March 8, 2026
- - InitializationState.cpp, SleepState.cpp
+The framework implements a **Finite State Machine (FSM)** architecture to manage robot behaviors such as initialization, standing, sleeping, walking, jumping, and IMU-assisted stabilization. The system is optimized for **real-time control at 125 Hz** and supports wireless control through an external ESP32 communication module.
 
-PIO Hexapod v1.6 -- March 9, 2026
- - StandingState.cpp
+---
 
-PIO Hexapod v1.7 -- March 10, 2026
- - Com.h, Com.cpp
+## Hardware Platform
 
-PIO Hexapod v1.8 -- March 11, 2026
- - WalkingState.cpp
+| Component              | Description             |
+| ---------------------- | ----------------------- |
+| **Main Controller**    | OpenRB-150              |
+| **Servos**             | Dynamixel AX-18A        |
+| **Degrees of Freedom** | 18 DOF (3 DOF × 6 legs) |
+| **IMU**                | BNO08x                  |
+| **Wireless Interface** | ESP32 + Bluepad32       |
+| **Power Source**       | 3S LiPo Battery         |
 
-PIO Hexapod v1.9 -- March 12, 2026
- - JumpingState.cpp
+---
 
-PIO Hexapod v1.10 -- March 14, 2026
- - Gyro.h, Gyro.cpp, GyroState.cpp
+## Main Features
 
-PIO Hexapod v1.11 -- June 7, 2026
- - Update Gyro with BNO085 & OLED
+### Locomotion
 
-PIO Hexapod v1.12 -- June 23, 2026
- - Update Stabilization for Standing State
+* Tripod gait generation
+* Forward / backward walking
+* Side strafing
+* In-place rotation
+* Smooth gait interpolation using Bézier curves
 
-PIO Hexapod v1.13 -- June 29, 2016
- - Update Heading Lock for Walking
+### Control System
 
- PIO Hexapod v1.14 -- Aug 6, 2026
- - Update remove Heading Lock, Quaternion Stabilization
+* Finite State Machine (FSM)
+* Real-time inverse kinematics
+* Wireless gamepad teleoperation
+* UART-based microcontroller communication
+
+### IMU & Stabilization
+
+* Quaternion orientation processing
+* Standing stabilization
+* Walking stabilization with configurable response dynamics
+* Body translation and rotation compensation
+* Support polygon based balance correction
+
+### Utilities
+
+* OLED status display
+* Debug logging
+* CSV telemetry output for research experiments
+* Latency measurement utilities
+
+---
+
+## Build Environment
+
+### Requirements
+
+* **PlatformIO**
+* **Visual Studio Code**
+* **OpenRB-150 platform support**
+* **Dynamixel2Arduino library**
+
+---
+
+## Control Loop
+
+The firmware operates with a **125 Hz main loop**:
+
+| Task                    | Typical Frequency |
+| ----------------------- | ----------------- |
+| Main control loop       | **125 Hz**        |
+| IMU logging             | 50 Hz             |
+| OLED update             | 10–20 Hz          |
+| Wireless control update | 125 Hz            |
+
+---
+
+## Coordinate System
+
+The framework uses a body-centered coordinate convention:
+
+```text
+        +Y (Forward)
+          ^
+          |
+- X <-----+-----> +X
+          |
+          v
+       -Y (Backward)
+
++Z : Upward
+-Z : Toward ground
+```
+
+---
+
+## Current Capabilities
+
+* [x] Wireless PS4 controller integration
+* [x] Real-time UART communication
+* [x] 18-DOF inverse kinematics
+* [x] Tripod gait locomotion
+* [x] Quaternion-based standing stabilization
+* [x] Walking stabilization
+* [x] OLED monitoring interface
+* [x] Experimental telemetry logging
+
+---
+
+## Future Development
+
+Planned improvements:
+
+* Dynamic gait transitions
+* Adaptive terrain response
+* Foot force / contact sensing
+* Visual odometry integration
+* Autonomous navigation
+* ROS 2 interface support
+
+---
+
+## Project Information
+
+**Project Name:** PIO Hexapod Framework
+
+**Target Platform:** OpenRB-150
+
+**Development Environment:** PlatformIO
+
+**Application:** Research and development of wireless teleoperated hexapod robots with IMU-based balance stabilization.
+
+---
+
+## License
+
+This project is intended for **educational, research, and experimental robotics development**. Adapt and extend the framework according to your hardware configuration and research requirements.
