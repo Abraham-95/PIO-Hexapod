@@ -10,7 +10,7 @@
 #define INT A6
 #define RST A5
 #define BNO_ADDR  0x4B
-#define DEBUG_LOG_CSV 1
+#define DEBUG_LOG_CSV 0
 #define DEBUG_IMU 0
 #define DEBUG_STAND 0
 

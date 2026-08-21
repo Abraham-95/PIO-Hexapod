@@ -83,7 +83,6 @@ Vector3 posToAngle(Vector3 pos) {
     mappedTheta2 + FEMUR_BASE_OFFSET,
     mappedTheta3 + TIBIA_BASE_OFFSET
   );
-
 }
 
 void setLegAngles(int leg, Vector3 angles) {
